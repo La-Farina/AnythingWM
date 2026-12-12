@@ -52,6 +52,7 @@ struct Selection {
 struct Wm {
     d: D,
     root: W,
+    pointer_cursor: W,
     screen: Rect,
     c: Config,
     keys: Vec<(u32, u32, String)>,
@@ -97,7 +98,7 @@ unsafe fn workspace_grabs(d: D, root: W, keys: &[(u32, u32, String)], enabled: b
         }
     }
 }
-unsafe fn bind(d: D, root: W, c: &Config) -> Result<Vec<(u32, u32, String)>, String> {
+unsafe fn bind(d: D, root: W, cursor: W, c: &Config) -> Result<Vec<(u32, u32, String)>, String> {
     let mut keys = vec![];
     for (name, action) in &c.bindings {
         let mut m = if name.starts_with('!') { 0 } else { c.modifier };
@@ -131,8 +132,31 @@ unsafe fn bind(d: D, root: W, c: &Config) -> Result<Vec<(u32, u32, String)>, Str
             XGrabKey(d, *k as i32, *m | lock, root, 0, 1, 1);
         }
         for b in 1..=5 {
-            XGrabButton(d, b, c.modifier | lock, root, 0, 4 | 8 | 64, 1, 1, 0, 0);
-            XGrabButton(d, b, c.modifier | 1 | lock, root, 0, 4 | 8 | 64, 1, 1, 0, 0);
+            // Use one stable cursor for WM gestures, even while windows move under it.
+            XGrabButton(
+                d,
+                b,
+                c.modifier | lock,
+                root,
+                0,
+                4 | 8 | 64,
+                1,
+                1,
+                0,
+                cursor,
+            );
+            XGrabButton(
+                d,
+                b,
+                c.modifier | 1 | lock,
+                root,
+                0,
+                4 | 8 | 64,
+                1,
+                1,
+                0,
+                cursor,
+            );
         }
     }
     Ok(keys)
@@ -560,7 +584,7 @@ impl Wm {
             "reload" => match config::load().and_then(|mut c| {
                 c.mode = self.c.mode.clone();
                 c.layout = self.c.layout.clone();
-                bind(self.d, self.root, &c).map(|keys| (c, keys))
+                bind(self.d, self.root, self.pointer_cursor, &c).map(|keys| (c, keys))
             }) {
                 Ok((mut c, k)) => {
                     c.mode = self.c.mode.clone();
@@ -924,7 +948,7 @@ impl Wm {
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
-            println!("AnythingWM 0.2.0");
+            println!("AnythingWM 0.2.1");
             return Ok(());
         }
         Some("--defaults") => {
@@ -959,11 +983,20 @@ fn main() -> Result<(), String> {
             return Err("Another WM owns this display".into());
         }
         let a = attrs(d, root).ok_or("Cannot query root")?;
-        let keys = bind(d, root, &c)?;
+        // XC_left_ptr from the standard X11 cursor font.
+        // Set it only after acquiring WM ownership. Apps keep their own cursors.
+        let pointer_cursor = XCreateFontCursor(d, 68);
+        if pointer_cursor != 0 {
+            XDefineCursor(d, root, pointer_cursor);
+        } else {
+            eprintln!("Could not allocate the default arrow cursor");
+        }
+        let keys = bind(d, root, pointer_cursor, &c)?;
         let (menu_tx, menu_rx) = mpsc::channel();
         let mut wm = Wm {
             d,
             root,
+            pointer_cursor,
             screen: Rect {
                 x: 0,
                 y: 0,
@@ -991,6 +1024,9 @@ fn main() -> Result<(), String> {
             normal_type_atom: atom(d, "_NET_WM_WINDOW_TYPE_NORMAL"),
         };
         wm.run();
+        if pointer_cursor != 0 {
+            XFreeCursor(d, pointer_cursor);
+        }
         XCloseDisplay(d);
     }
     Ok(())

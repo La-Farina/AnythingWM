@@ -107,6 +107,9 @@ extern "C" {
     pub fn XInitThreads() -> i32;
     pub fn XOpenDisplay(name: *const c_char) -> D;
     pub fn XDefaultRootWindow(d: D) -> W;
+    pub fn XCreateFontCursor(d: D, shape: u32) -> W;
+    pub fn XDefineCursor(d: D, window: W, cursor: W) -> i32;
+    pub fn XFreeCursor(d: D, cursor: W) -> i32;
     pub fn XSetErrorHandler(
         f: extern "C" fn(D, &Error) -> i32,
     ) -> Option<extern "C" fn(D, &Error) -> i32>;

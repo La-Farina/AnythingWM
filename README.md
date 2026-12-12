@@ -1,6 +1,8 @@
-# AnythingWM 0.2.0
+# AnythingWM 0.2.1
 
 A keyboard-driven X11 window manager in Rust. One process, a blocking Xlib event loop, no third-party Rust crates. No compositor, animation timer, panel or background service. The region launcher uses a temporary worker only while selecting an app. Dynamic has nine independent groups of windows. Other modes show all windows.
+
+The WM defines its own default arrow cursor and uses it during Super mouse gestures. Applications retain their own context-specific cursors during normal use. No xsetroot command is needed.
 
 ## Try inside i3
 
