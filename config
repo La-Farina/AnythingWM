@@ -1,0 +1,67 @@
+# Copy to ~/.config/anythingwm/config. Reload with Super+Shift+r.
+modifier = Super
+mode = dynamic
+layout = dwm
+gap = 8
+border = 2
+active = 76e4aa
+inactive = 334155
+ratio = 56
+step = 180
+zoom_step = 25
+terminal = kitty
+launcher = dmenu_run
+# This command prints one selected application command, or exits nonzero on cancel.
+region_launcher = dmenu_path | dmenu
+
+# Each binding inherits the main modifier. Use X11 keysym names.
+bind 1 = canva
+bind 2 = float
+bind 3 = dynamic
+bind 4 = mono
+bind space = cycle
+bind n = niri
+bind y = hypr
+bind d = dwm
+bind Tab = next
+bind Shift+Tab = prev
+bind j = next
+bind k = prev
+bind Shift+j = swap_next
+bind Shift+k = swap_prev
+bind h = shrink
+bind l = grow
+bind Left = left
+bind Right = right
+bind Up = up
+bind Down = down
+bind Home = origin
+bind equal = zoom_in
+bind minus = zoom_out
+bind 0 = zoom_reset
+bind Return = terminal
+bind p = launcher
+bind q = close
+bind Shift+r = reload
+bind Shift+Escape = quit
+bind Escape = cancel
+
+# ! starts an absolute binding, independent of the main modifier.
+bind !Alt+1 = workspace_1
+bind !Alt+2 = workspace_2
+bind !Alt+3 = workspace_3
+bind !Alt+4 = workspace_4
+bind !Alt+5 = workspace_5
+bind !Alt+6 = workspace_6
+bind !Alt+7 = workspace_7
+bind !Alt+8 = workspace_8
+bind !Alt+9 = workspace_9
+bind !Alt+Shift+1 = send_1
+bind !Alt+Shift+2 = send_2
+bind !Alt+Shift+3 = send_3
+bind !Alt+Shift+4 = send_4
+bind !Alt+Shift+5 = send_5
+bind !Alt+Shift+6 = send_6
+bind !Alt+Shift+7 = send_7
+bind !Alt+Shift+8 = send_8
+bind !Alt+Shift+9 = send_9

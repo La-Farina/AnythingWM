@@ -1,0 +1,9 @@
+/target/
+
+/.anythingwm-backups/
+
+*.orig
+
+*.rej
+
+/.env

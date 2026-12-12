@@ -1,0 +1,111 @@
+# AnythingWM 0.2.0
+
+A keyboard-driven X11 window manager in Rust. One process, a blocking Xlib event loop, no third-party Rust crates. No compositor, animation timer, panel or background service. The region launcher uses a temporary worker only while selecting an app. Dynamic has nine independent groups of windows. Other modes show all windows.
+
+## Try inside i3
+
+Build with Rust 1.74+, Cargo, a C linker and libX11 development files. Gentoo users need x11-libs/libX11. Preview additionally uses Xephyr (the xephyr USE flag on x11-base/xorg-server), xauth, mcookie, xdpyinfo and optionally xmessage. Check availability with `command -v Xephyr xauth mcookie xdpyinfo xmessage`.
+
+```sh
+cargo test --offline
+cargo build --release --offline
+bash preview.sh
+```
+
+The preview opens a private nested X display. Focus it and press Ctrl+Shift together to toggle Xephyr's keyboard and pointer grab if i3 takes your shortcuts. Super+Shift+Escape exits AnythingWM and closes the preview and its clients. Save work before closing. If your terminal needs GPU acceleration unavailable in Xephyr, set terminal = xterm in the config and install xterm.
+
+## Modes
+
+| Super + | Mode | Behavior |
+|---|---|---|
+| 1 | Canva | Pan and zoom an open plane. Draw a rectangle, select an application, and open it in that rectangle. |
+| 2 | Float | Overlap windows, click to focus and raise. Independent geometry from Canva. |
+| 3 | Dynamic | Nine workspaces. Reuse the last tiling style. Opening or closing a window reflows only the active workspace. |
+| 4 | Mono | Stack every window at full screen without borders. Cycle focus to switch. |
+| Space | Cycle | Canva → Float → Dynamic → Mono → Canva |
+| N | Niri-inspired | Horizontal scrolling strip. Each window occupies one column. Focus scrolls into view. |
+| Y | Hyprland-inspired | Recursively split the remaining rectangle along its longer dimension. |
+| D | dwm-inspired | One master on the left, equal-height stack on the right. |
+
+The last three shortcuts enter Dynamic directly. These are layout approximations. The horizontal strip has no grouped columns and recursive splits follow client order.
+
+## Controls
+
+Hold Super with each key or mouse button below. Click an unfocused window normally to raise it.
+
+| Input | Action |
+|---|---|
+| Return / P | Run kitty / dmenu_run by default |
+| J or Tab / K or Shift+Tab | Next / previous window. In Canva this recovers offscreen windows. |
+| Shift+J / Shift+K | Reorder the focused window |
+| H / L | Adjust column width, first split or master share by 5 percentage points |
+| Arrows / Home | Pan Canva / return to origin |
+| Left drag (Canva) | Pan the entire canvas, including when dragging over a window |
+| Right drag (Canva) | Draw a rectangle, release, then select an application in dmenu |
+| Wheel up/down or Equal/Minus (Canva) | Zoom in/out around the pointer (10–400%) |
+| 0 (Canva) | Restore 100% zoom around the pointer |
+| Shift+Left / Shift+Right drag (Canva) | Move / resize a single window |
+| Middle drag (Canva) | Pan the entire canvas |
+| Left / right drag (Float) | Move / resize a single window |
+| Escape | Cancel a region selection or pending placement |
+| Q | Ask client to close via WM_DELETE_WINDOW |
+| Shift+R | Reload settings and shortcuts |
+| Shift+Escape | Quit and restore floating geometry |
+
+These separate shortcuts work in Dynamic mode only.
+
+| Input | Action |
+|---|---|
+| Alt+1…9 | Switch workspace |
+| Alt+Shift+1…9 | Send focused window to another workspace, keeping you on the current one |
+
+Inactive workspaces are unmapped, so they cannot be clicked or receive focus accidentally. Switching to another mode reveals all windows, and returning to Dynamic restores the previous workspace. Each workspace remembers its last focused client. Newly opened windows belong to the last selected Dynamic workspace. All workspaces use the selected Dynamic layout.
+
+### Canva region launching and zoom
+
+Install dmenu (Gentoo package x11-misc/dmenu) for the default region selector. Draw a rectangle at least 32×32 pixels, then release the mouse. The menu appears just like Super+P. Select or type a command and press Enter. Escape in dmenu cancels without reserving geometry. A successful selection runs the command and places the next newly mapped non-transient managed window in the selected region within 20 seconds. Launches which reuse existing windows cannot receive a new rectangle, and concurrent unrelated window creation can claim the region. Super+Escape clears any pending placement.
+
+Zoom changes the dimensions and locations of actual X11 windows. Client contents can reflow and fonts keep their normal size. The zoom factor and world positions persist across mode switches within the same session.
+
+## Configure
+
+The built-in config works without a file. To edit a copy without overwriting an existing one, run
+
+```sh
+dir="${XDG_CONFIG_HOME:-$HOME/.config}/anythingwm"
+mkdir -p "$dir"
+cp -n config "$dir/config"
+target/release/anythingwm --check
+```
+
+Settings override defaults line by line. Use full-line # comments, six-digit RGB colors and X11 keysym names. Ranges are gap 0–100 px, border 0–20 px, ratio 20–90 percent, step 1–10000 px, zoom_step 5–100 percent (each zoom-in multiplies magnification by 1 + zoom_step/100; zoom-out divides by the same factor). Modifier accepts Super or Alt. A binding starting with ! uses the listed modifiers directly, without inheriting the main modifier. If you change the main modifier to Alt, disable or remap overlapping mode/workspace shortcuts. Reload retains the current mode, layout and view. The mode and layout settings control startup. Invalid settings leave the running config in place. Keysyms are resolved during startup and reload. Commands execute through your shell, so only use trusted config files.
+
+```ini
+terminal = quickterm
+gap = 5
+active = #38df92
+zoom_step = 25
+region_launcher = dmenu_path | dmenu -l 10
+bind q = none
+bind Shift+q = close
+bind b = exec firefox
+bind Ctrl+Return = exec kitty -e yazi
+```
+
+## Standalone X11 session
+
+```sh
+cargo install --offline --path .
+```
+
+Use `exec "$HOME/.cargo/bin/anythingwm"` as the final command of a dedicated startx session script. Keep your current i3 startup file intact while testing. A second manager on the same display will be refused.
+
+## Verification and limits
+
+Run `bash tests/smoke.sh` after the release build with xvfb-run, Xvfb, xauth, xmessage, xdotool and xwininfo installed. It exercises startup adoption, exclusive WM ownership, geometry, dragging, panning, workspace switching and sending, focus, reload, close and shutdown. If dmenu is available, it also tests actual region selection, cancellation and zoom. It samples Linux memory and idle CPU where available. A deliberately invalid reload prints a gap error.
+
+This version treats the X root as a single display. No per-monitor layouts, dock reservations, decorations, session persistence or complete EWMH/ICCCM support. Dialogs tile like other windows. Very deep recursive splits can shrink to single pixels. Canva uses 64-bit world coordinates and parks distant windows offscreen within X11 limits. Canva windows remain mapped, so client applications may keep rendering. The default bindings assume Mod4 for Super and Mod2 for Num Lock.
+
+## License
+
+AnythingWM is licensed under the GNU General Public License, version 3 or (at your option) any later version (GPL-3.0-or-later). See the LICENSE file.
