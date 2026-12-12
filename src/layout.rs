@@ -1,3 +1,16 @@
+// Round halfway away from zero, without linking libm. Rust's float-to-int
+// cast saturates at the integer bounds; use saturating adjustments as well.
+pub fn round_i64(value: f64) -> i64 {
+    let whole = value as i64;
+    let fractional = value - whole as f64;
+    if fractional >= 0.5 {
+        whole.saturating_add(1)
+    } else if fractional <= -0.5 {
+        whole.saturating_sub(1)
+    } else {
+        whole
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i64,
@@ -7,10 +20,10 @@ pub struct Rect {
 }
 impl Rect {
     pub fn canvas_to_screen(self, cam: (i64, i64), zoom: f64) -> Self {
-        let x = ((self.x - cam.0) as f64 * zoom).round() as i64;
-        let y = ((self.y - cam.1) as f64 * zoom).round() as i64;
-        let right = ((self.x + self.w - cam.0) as f64 * zoom).round() as i64;
-        let bottom = ((self.y + self.h - cam.1) as f64 * zoom).round() as i64;
+        let x = round_i64((self.x - cam.0) as f64 * zoom);
+        let y = round_i64((self.y - cam.1) as f64 * zoom);
+        let right = round_i64((self.x + self.w - cam.0) as f64 * zoom);
+        let bottom = round_i64((self.y + self.h - cam.1) as f64 * zoom);
         Self {
             x,
             y,
@@ -19,10 +32,10 @@ impl Rect {
         }
     }
     pub fn screen_to_canvas(self, cam: (i64, i64), zoom: f64) -> Self {
-        let x = (self.x as f64 / zoom).round() as i64 + cam.0;
-        let y = (self.y as f64 / zoom).round() as i64 + cam.1;
-        let right = ((self.x + self.w) as f64 / zoom).round() as i64 + cam.0;
-        let bottom = ((self.y + self.h) as f64 / zoom).round() as i64 + cam.1;
+        let x = round_i64(self.x as f64 / zoom) + cam.0;
+        let y = round_i64(self.y as f64 / zoom) + cam.1;
+        let right = round_i64((self.x + self.w) as f64 / zoom) + cam.0;
+        let bottom = round_i64((self.y + self.h) as f64 / zoom) + cam.1;
         Self {
             x,
             y,
@@ -177,5 +190,26 @@ mod tests {
                 assert!(r.w > 0 && r.h > 0)
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn rounding_matches_standard() {
+    for x in [
+        -1e30,
+        -3.51,
+        -3.5,
+        -0.5,
+        -0.49,
+        0.0,
+        0.49,
+        0.5,
+        1.5,
+        3.51,
+        1e30,
+        f64::NAN,
+    ] {
+        assert_eq!(round_i64(x), x.round() as i64);
     }
 }

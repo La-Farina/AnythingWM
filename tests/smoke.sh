@@ -54,6 +54,14 @@ key d
 xdotool mousemove 150 250 click 1
 sleep .1
 [[ $(xdotool getwindowfocus getwindowname) == testa ]]
+# Verify that the first click also unfreezes the pointer. The previous
+# ReplayKeyboard bug appeared after focus had already changed.
+xdotool mousemove 1000 100 click 1
+sleep .1
+[[ $(xdotool getwindowfocus getwindowname) == testb ]]
+xdotool mousemove 150 250 click 1
+sleep .1
+[[ $(xdotool getwindowfocus getwindowname) == testa ]]
 alt(){ xdotool key "alt+$1";sleep .1; }
 mapped(){
     xwininfo -name "test$1" | grep -q "Map State: IsViewable"
@@ -134,6 +142,7 @@ key q;sleep .15
 if xwininfo -root -tree|grep -q '"testa"'; then exit 1;fi
 if [[ -r /proc/$pid/smaps_rollup ]]; then
     grep -E '^(Rss|Pss):' /proc/$pid/smaps_rollup
+    [[ $(awk '/^Threads:/{print $2}' /proc/$pid/status) == 1 ]]
     ticks(){ awk '{print $14+$15}' "/proc/$pid/stat"; }
     before=$(ticks); sleep 2;echo "Idle CPU ticks over 2s: $(($(ticks)-before))"
 fi

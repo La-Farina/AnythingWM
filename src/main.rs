@@ -2,28 +2,20 @@ mod config;
 mod layout;
 mod x;
 use config::Config;
-use layout::{tiles, Rect};
+use layout::{round_i64, tiles, Rect};
 use std::{
     ffi::CString,
+    io::{ErrorKind, Read},
     mem::zeroed,
-    process::Command,
+    os::fd::AsRawFd,
+    os::unix::process::CommandExt,
+    process::{Child, ChildStdout, Command, Stdio},
     ptr::null_mut,
-    sync::atomic::{AtomicBool, Ordering},
-    sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant},
 };
 use x::*;
 const LOCKS: [u32; 4] = [0, 2, 16, 18];
 const MODES: [&str; 4] = ["canva", "float", "dynamic", "mono"];
-static DENIED: AtomicBool = AtomicBool::new(false);
-extern "C" fn error(_: D, e: &Error) -> i32 {
-    if e.code == 10 && e.request == 2 {
-        DENIED.store(true, Ordering::Relaxed)
-    } else if e.code != 3 {
-        eprintln!("X error {} on request {}", e.code, e.request)
-    }
-    0
-}
 struct Client {
     id: W,
     canvas: Rect,
@@ -46,8 +38,58 @@ struct Drag {
     shift: bool,
 }
 struct Selection {
-    token: u64,
-    rect: Rect,
+    rect: Option<Rect>,
+    child: Child,
+    stdout: Option<ChildStdout>,
+    output: Vec<u8>,
+}
+#[repr(C)]
+struct PollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+extern "C" {
+    fn poll(fds: *mut PollFd, n: usize, timeout: i32) -> i32;
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+impl Selection {
+    fn cancel(&mut self) {
+        self.rect = None;
+        // Terminate the whole chooser pipeline, not just its shell.
+        unsafe {
+            kill(-(self.child.id() as i32), 9);
+        }
+    }
+    fn read(&mut self) {
+        let mut buf = [0u8; 4096];
+        if let Some(out) = self.stdout.as_mut() {
+            loop {
+                match out.read(&mut buf) {
+                    Ok(0) => {
+                        self.stdout = None;
+                        break;
+                    }
+                    Ok(n) if self.output.len() + n <= 65536 => {
+                        self.output.extend_from_slice(&buf[..n])
+                    }
+                    Ok(_) => {
+                        self.cancel();
+                        self.stdout = None;
+                        break;
+                    }
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(_) => {
+                        self.cancel();
+                        self.stdout = None;
+                        break;
+                    }
+                }
+            }
+        }
+    }
 }
 struct Wm {
     d: D,
@@ -65,12 +107,8 @@ struct Wm {
     workspace: usize,
     workspace_focus: [W; 9],
     outline: [W; 4],
-    menu_token: u64,
     selection: Option<Selection>,
     pending: Option<(Rect, Instant, usize)>,
-    menu_tx: Sender<(u64, Option<String>)>,
-    menu_rx: Receiver<(u64, Option<String>)>,
-    menu_atom: W,
     window_type_atom: W,
     normal_type_atom: W,
 }
@@ -99,6 +137,7 @@ unsafe fn workspace_grabs(d: D, root: W, keys: &[(u32, u32, String)], enabled: b
     }
 }
 unsafe fn bind(d: D, root: W, cursor: W, c: &Config) -> Result<Vec<(u32, u32, String)>, String> {
+    refresh_keys(d);
     let mut keys = vec![];
     for (name, action) in &c.bindings {
         let mut m = if name.starts_with('!') { 0 } else { c.modifier };
@@ -279,58 +318,98 @@ impl Wm {
     }
     unsafe fn select_region(&mut self, rect: Rect) {
         self.pending = None;
-        self.menu_token = self.menu_token.wrapping_add(1);
-        let token = self.menu_token;
-        self.selection = Some(Selection { token, rect });
-        let cmd = self.c.region_launcher.clone();
-        let tx = self.menu_tx.clone();
-        let root = self.root;
-        let notice = self.menu_atom;
-        // A temporary worker runs the chooser. It sends one X event back when
-        // the chooser exits, so the main loop remains blocking while idle.
-        std::thread::spawn(move || {
-            let result = Command::new("sh")
-                .args(["-c", &cmd])
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty() && !s.contains('\n') && !s.contains('\0'));
-            if tx.send((token, result)).is_err() {
-                return;
-            }
-            let d = XOpenDisplay(null_mut());
-            if d.is_null() {
-                return;
-            }
-            let mut e = Event { raw: [0; 24] };
-            let m = &mut *(&mut e as *mut Event as *mut Message);
-            m.head.kind = 33;
-            m.head.window = root;
-            m.atom = notice;
-            m.format = 32;
-            XSendEvent(d, root, 0, 1 << 19, &mut e);
-            XCloseDisplay(d);
-        });
-    }
-    unsafe fn menu_ready(&mut self) {
-        while let Ok((token, cmd)) = self.menu_rx.try_recv() {
-            if self.selection.as_ref().map(|s| s.token) != Some(token) {
-                continue;
-            }
-            let selection = self.selection.take().unwrap();
-            if let Some(cmd) = cmd {
-                if self.c.mode == "canva" {
-                    self.pending = Some((
-                        selection.rect,
-                        Instant::now() + Duration::from_secs(20),
-                        self.workspace,
-                    ));
-                    self.launch(&cmd);
+        // Child output is integrated into the X event loop. No thread,
+        // auxiliary X connection or periodic wakeups when idle.
+        match Command::new("sh")
+            .args(["-c", &self.c.region_launcher])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+        {
+            Ok(mut child) => {
+                let stdout = child.stdout.take().unwrap();
+                let fd = stdout.as_raw_fd();
+                // Linux F_GETFL, F_SETFL and O_NONBLOCK.
+                let flags = fcntl(fd, 3);
+                if flags < 0 || fcntl(fd, 4, flags | 2048) < 0 {
+                    kill(-(child.id() as i32), 9);
+                    let _ = child.wait();
+                    return;
                 }
+                self.selection = Some(Selection {
+                    rect: Some(rect),
+                    child,
+                    stdout: Some(stdout),
+                    output: Vec::new(),
+                });
+            }
+            Err(e) => eprintln!("Region launcher: {e}"),
+        }
+    }
+    fn cancel_selection(&mut self) {
+        if let Some(s) = self.selection.as_mut() {
+            s.cancel();
+        }
+    }
+    fn menu_ready(&mut self) {
+        let Some(s) = self.selection.as_mut() else {
+            return;
+        };
+        s.read();
+        let status = match s.child.try_wait() {
+            Ok(Some(status)) => status,
+            Ok(None) => return,
+            Err(_) => {
+                self.selection = None;
+                return;
+            }
+        };
+        if s.stdout.is_some() {
+            return;
+        }
+        let s = self.selection.take().unwrap();
+        if !status.success() || self.c.mode != "canva" {
+            return;
+        }
+        if let (Some(rect), Ok(cmd)) = (s.rect, std::str::from_utf8(&s.output)) {
+            let cmd = cmd.trim();
+            if !cmd.is_empty() && !cmd.contains(['\n', '\0']) {
+                self.pending = Some((
+                    rect,
+                    Instant::now() + Duration::from_secs(20),
+                    self.workspace,
+                ));
+                self.launch(cmd);
             }
         }
+    }
+    unsafe fn next_event(&mut self, e: &mut Event) {
+        while self.selection.is_some() {
+            self.menu_ready();
+            if XPending(self.d) > 0 || self.selection.is_none() {
+                break;
+            }
+            let s = self.selection.as_ref().unwrap();
+            let fd = s.stdout.as_ref().map_or(-1, |o| o.as_raw_fd());
+            let mut fds = [
+                PollFd {
+                    fd: XConnectionNumber(self.d),
+                    events: 1,
+                    revents: 0,
+                },
+                PollFd {
+                    fd,
+                    events: 1,
+                    revents: 0,
+                },
+            ];
+            // Normally wait indefinitely for X input or pipe output/EOF.
+            // A closed pipe can precede child exit, so briefly check only then.
+            poll(fds.as_mut_ptr(), fds.len(), if fd < 0 { 50 } else { -1 });
+        }
+        XNextEvent(self.d, e);
     }
     fn launch(&self, cmd: &str) {
         if let Err(e) = Command::new("sh")
@@ -521,7 +600,7 @@ impl Wm {
     unsafe fn action(&mut self, a: &str) -> bool {
         let visible = self.visible_indices();
         let n = visible.len();
-        let step = (self.c.step as f64 / self.zoom).round() as i64;
+        let step = round_i64(self.c.step as f64 / self.zoom);
         if a == "quit" {
             return false;
         }
@@ -545,7 +624,7 @@ impl Wm {
         let old_mode = self.c.mode.clone();
         if a == "cancel" {
             self.pending = None;
-            self.selection = None;
+            self.cancel_selection();
             return true;
         }
         if let Some((send, ws)) = a
@@ -644,7 +723,7 @@ impl Wm {
         if self.c.mode != old_mode {
             workspace_grabs(self.d, self.root, &self.keys, self.c.mode == "dynamic");
             self.pending = None;
-            self.selection = None;
+            self.cancel_selection();
             if self.c.mode == "dynamic" {
                 self.restore_focus();
             }
@@ -714,7 +793,10 @@ impl Wm {
             }
         }
         if !modified {
-            XAllowEvents(self.d, 5, 0);
+            // The ordinary click-to-focus grab uses GrabModeSync for the
+            // pointer. ReplayPointer releases it and delivers the click to
+            // the newly focused app. ReplayKeyboard would leave it frozen.
+            XAllowEvents(self.d, REPLAY_POINTER, 0);
         }
     }
     unsafe fn motion(&mut self, e: &Input) {
@@ -724,8 +806,8 @@ impl Wm {
         } else {
             1.0
         };
-        let dx = ((e.rx as i64 - d.x) as f64 / zoom).round() as i64;
-        let dy = ((e.ry as i64 - d.y) as f64 / zoom).round() as i64;
+        let dx = round_i64((e.rx as i64 - d.x) as f64 / zoom);
+        let dy = round_i64((e.ry as i64 - d.y) as f64 / zoom);
         if d.id == 0 && d.button == 3 && !d.shift {
             self.outline_show(Self::drag_rect(d, e.rx.into(), e.ry.into()));
             return;
@@ -780,8 +862,8 @@ impl Wm {
             return;
         }
         // Keep the world point beneath the pointer stationary.
-        self.cam.0 += (x as f64 / self.zoom - x as f64 / next).round() as i64;
-        self.cam.1 += (y as f64 / self.zoom - y as f64 / next).round() as i64;
+        self.cam.0 += round_i64(x as f64 / self.zoom - x as f64 / next);
+        self.cam.1 += round_i64(y as f64 / self.zoom - y as f64 / next);
         self.zoom = next;
         self.fullscreen = None;
         self.draw(false);
@@ -811,7 +893,7 @@ impl Wm {
         let fs = atom(self.d, "_NET_WM_STATE_FULLSCREEN");
         loop {
             let mut e = Event { raw: [0; 24] };
-            XNextEvent(self.d, &mut e);
+            self.next_event(&mut e);
             match e.kind {
                 2 => {
                     let k = e.input();
@@ -913,10 +995,6 @@ impl Wm {
                 }
                 33 => {
                     let msg = e.message();
-                    if msg.atom == self.menu_atom && msg.head.window == self.root {
-                        self.menu_ready();
-                        continue;
-                    }
                     let id = msg.head.window;
                     if msg.atom == state
                         && msg.format == 32
@@ -934,6 +1012,10 @@ impl Wm {
                 _ => (),
             }
         }
+        self.cancel_selection();
+        if let Some(mut s) = self.selection.take() {
+            let _ = s.child.try_wait();
+        }
         self.outline_clear();
         for v in &self.clients {
             XSetWindowBorderWidth(self.d, v.id, v.original as u32);
@@ -948,7 +1030,7 @@ impl Wm {
 fn main() -> Result<(), String> {
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
-            println!("AnythingWM 0.2.1");
+            println!("AnythingWM 0.2.3");
             return Ok(());
         }
         Some("--defaults") => {
@@ -968,31 +1050,24 @@ fn main() -> Result<(), String> {
     }
     let c = config::load()?;
     unsafe {
-        if XInitThreads() == 0 {
-            return Err("Xlib thread initialization failed".into());
-        }
         let d = XOpenDisplay(null_mut());
         if d.is_null() {
             return Err("Cannot open DISPLAY".into());
         }
         let root = XDefaultRootWindow(d);
-        XSetErrorHandler(error);
-        XSelectInput(d, root, (1 << 20) | (1 << 19) | (1 << 17));
-        XSync(d, 0);
-        if DENIED.load(Ordering::Relaxed) {
+        if !claim_root(d, root, (1 << 20) | (1 << 19) | (1 << 17)) {
             return Err("Another WM owns this display".into());
         }
         let a = attrs(d, root).ok_or("Cannot query root")?;
         // XC_left_ptr from the standard X11 cursor font.
         // Set it only after acquiring WM ownership. Apps keep their own cursors.
-        let pointer_cursor = XCreateFontCursor(d, 68);
+        let pointer_cursor = arrow_cursor(d);
         if pointer_cursor != 0 {
             XDefineCursor(d, root, pointer_cursor);
         } else {
             eprintln!("Could not allocate the default arrow cursor");
         }
         let keys = bind(d, root, pointer_cursor, &c)?;
-        let (menu_tx, menu_rx) = mpsc::channel();
         let mut wm = Wm {
             d,
             root,
@@ -1014,12 +1089,8 @@ fn main() -> Result<(), String> {
             workspace: 0,
             workspace_focus: [0; 9],
             outline: [0; 4],
-            menu_token: 0,
-            menu_tx,
-            menu_rx,
             selection: None,
             pending: None,
-            menu_atom: atom(d, "_ANYTHINGWM_REGION_READY"),
             window_type_atom: atom(d, "_NET_WM_WINDOW_TYPE"),
             normal_type_atom: atom(d, "_NET_WM_WINDOW_TYPE_NORMAL"),
         };

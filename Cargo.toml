@@ -1,12 +1,12 @@
 [package]
 name = "anythingwm"
-version = "0.2.1"
+version = "0.2.3"
 edition = "2021"
 rust-version = "1.74"
 license = "GPL-3.0-or-later"
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true

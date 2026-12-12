@@ -1,12 +1,14 @@
-# AnythingWM 0.2.1
+# AnythingWM 0.2.3
 
-A keyboard-driven X11 window manager in Rust. One process, a blocking Xlib event loop, no third-party Rust crates. No compositor, animation timer, panel or background service. The region launcher uses a temporary worker only while selecting an app. Dynamic has nine independent groups of windows. Other modes show all windows.
+A keyboard-driven X11 window manager in Rust. One process, a blocking XCB event loop, no third-party Rust crates. No compositor, animation timer, panel or background service. The region launcher uses a nonblocking pipe in the main event loop without a worker thread. Dynamic has nine independent groups of windows. Other modes show all windows.
 
 The WM defines its own default arrow cursor and uses it during Super mouse gestures. Applications retain their own context-specific cursors during normal use. No xsetroot command is needed.
 
+Click-to-focus replays the original mouse event and releases the synchronous pointer grab, so switching focus does not leave mouse input frozen.
+
 ## Try inside i3
 
-Build with Rust 1.74+, Cargo, a C linker and libX11 development files. Gentoo users need x11-libs/libX11. Preview additionally uses Xephyr (the xephyr USE flag on x11-base/xorg-server), xauth, mcookie, xdpyinfo and optionally xmessage. Check availability with `command -v Xephyr xauth mcookie xdpyinfo xmessage`.
+Build with Rust 1.74+, Cargo, a C linker and libxcb development files. Gentoo users need x11-libs/libxcb (already installed with a typical Xorg desktop). The WM does not link libX11, libXcursor or libm. Preview additionally uses Xephyr (the xephyr USE flag on x11-base/xorg-server), xauth, mcookie, xdpyinfo and optionally xmessage. Check availability with `command -v Xephyr xauth mcookie xdpyinfo xmessage`.
 
 ```sh
 cargo test --offline
@@ -103,6 +105,12 @@ cargo install --offline --path .
 Use `exec "$HOME/.cargo/bin/anythingwm"` as the final command of a dedicated startx session script. Keep your current i3 startup file intact while testing. A second manager on the same display will be refused.
 
 ## Verification and limits
+
+v0.2.3 switches the protocol backend to XCB, uses the server's core arrow cursor and removes the launcher worker and libm dependency. The default configuration, all modes and shortcuts remain unchanged. The X11 keysym name table is bundled (upstream notices in src/keysyms.NOTICE).
+
+To measure on Linux, run `grep -E "^(Rss|Pss|Private_Dirty):" /proc/$(pgrep -n -x anythingwm)/smaps_rollup` from another terminal. RSS includes the full resident shared-library pages; PSS apportions those pages among processes. The 1–1.5 MiB RSS goal is hardware/libc/build dependent. Measure after normal use as well as at startup; client applications and the X server are separate processes.
+
+To reproduce the click-to-focus regression test, run `xvfb-run -a -s '-screen 0 1200x800x24 -nolisten tcp' python3 tests/focus-click.py "$(realpath target/release/anythingwm)"`. This requires Python 3, libXtst and xdotool for testing only. It checks that clients actually receive button press/release events after focus changes in all layouts.
 
 Run `bash tests/smoke.sh` after the release build with xvfb-run, Xvfb, xauth, xmessage, xdotool and xwininfo installed. It exercises startup adoption, exclusive WM ownership, geometry, dragging, panning, workspace switching and sending, focus, reload, close and shutdown. If dmenu is available, it also tests actual region selection, cancellation and zoom. It samples Linux memory and idle CPU where available. A deliberately invalid reload prints a gap error.
 
