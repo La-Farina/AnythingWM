@@ -4,7 +4,7 @@ set -eu
 if [[ ${1:-} != --isolated ]]; then
     exec xvfb-run -a -s '-screen 0 1200x800x24 -nolisten tcp' bash "$0" --isolated
 fi
-wm=${WM:-./target/release/anythingwm}
+wm=${WM:-./target/release/xanythingwm}
 tmp=$(mktemp -d)
 export XDG_CONFIG_HOME=$tmp
 export XDG_CACHE_HOME=$tmp/cache
@@ -20,6 +20,7 @@ launch a
 "$wm" & pid=$!
 sleep .2
 kill -0 "$pid"
+[[ $(cat "/proc/$pid/comm") == anythingWM ]]
 if "$wm" 2>"$tmp/error"; then exit 1;fi
 grep -q 'Another WM' "$tmp/error"
 for i in b c d;do launch "$i";done

@@ -1,4 +1,43 @@
-# AnythingWM 0.2.3
+# AnythingWM 0.3.0 — wanythingWM
+
+**wanythingWM** brings native Wayland support to AnythingWM alongside **xanythingWM** for X11.
+Both share Canva, Float, Dynamic and Mono, including canvas zoom, drag-to-launch regions,
+three tiling layouts and nine Dynamic workspaces. Install either backend or both from one Rust package.
+Both use the Linux task name `anythingWM`. The command line distinguishes them.
+
+| Backend | Launch | Configuration |
+| --- | --- | --- |
+| X11 | `xanythingwm` | `~/.config/anythingwm/config` |
+| Wayland | `LIBSEAT_BACKEND=seatd dbus-run-session -- wanythingwm` | `~/.config/anythingwm/wayland.conf` |
+
+Run `bash install.sh` for both, or `bash install.sh x11` / `bash install.sh wayland` for just one.
+Use X11 from startx and Wayland directly from a logged-in TTY with seat access.
+See [Wayland setup, controls and tests](wayland/README.md). On Gentoo enable the
+`wayland` USE flag for Kitty and ensure the seat manager is running.
+The default Cargo feature is X11. Build both with `cargo build --release --all-features`.
+The two binaries have independent native library requirements.
+
+## Wayland quick start
+
+Build with wlroots 0.18, wayland-scanner, xkbcommon and a C compiler. Run as your
+regular user from a logged-in TTY with seat access and a valid XDG_RUNTIME_DIR:
+
+```sh
+bash install.sh wayland
+LIBSEAT_BACKEND=seatd dbus-run-session -- wanythingwm
+```
+
+Omit the seatd override if you use logind. Super+Enter opens Kitty, Super+P opens
+wmenu-run, and Super+Shift+Escape exits. For Foot, set `terminal = foot` in
+`~/.config/anythingwm/wayland.conf`. Back up your work before testing: VT switching
+inside the compositor is not implemented. XWayland is not included.
+
+On Gentoo ARM64, Foot, Kitty and QuickNotes were reported working. LibreWolf
+did not open on that setup; the cause remains unconfirmed. See the
+[Wayland guide](wayland/README.md) for dependencies and configuration.
+
+## X11 backend
+
 
 A keyboard-driven X11 window manager in Rust. One process, a blocking XCB event loop, no third-party Rust crates. No compositor, animation timer, panel or background service. The region launcher uses a nonblocking pipe in the main event loop without a worker thread. Dynamic has nine independent groups of windows. Other modes show all windows.
 
@@ -79,7 +118,7 @@ The built-in config works without a file. To edit a copy without overwriting an 
 dir="${XDG_CONFIG_HOME:-$HOME/.config}/anythingwm"
 mkdir -p "$dir"
 cp -n config "$dir/config"
-target/release/anythingwm --check
+target/release/xanythingwm --check
 ```
 
 Settings override defaults line by line. Use full-line # comments, six-digit RGB colors and X11 keysym names. Ranges are gap 0–100 px, border 0–20 px, ratio 20–90 percent, step 1–10000 px, zoom_step 5–100 percent (each zoom-in multiplies magnification by 1 + zoom_step/100; zoom-out divides by the same factor). Modifier accepts Super or Alt. A binding starting with ! uses the listed modifiers directly, without inheriting the main modifier. If you change the main modifier to Alt, disable or remap overlapping mode/workspace shortcuts. Reload retains the current mode, layout and view. The mode and layout settings control startup. Invalid settings leave the running config in place. Keysyms are resolved during startup and reload. Commands execute through your shell, so only use trusted config files.
@@ -102,15 +141,15 @@ bind Ctrl+Return = exec kitty -e yazi
 cargo install --offline --path .
 ```
 
-Use `exec "$HOME/.cargo/bin/anythingwm"` as the final command of a dedicated startx session script. Keep your current i3 startup file intact while testing. A second manager on the same display will be refused.
+Use `exec "$HOME/.cargo/bin/xanythingwm"` as the final command of a dedicated startx session script. Keep your current i3 startup file intact while testing. A second manager on the same display will be refused.
 
 ## Verification and limits
 
 v0.2.3 switches the protocol backend to XCB, uses the server's core arrow cursor and removes the launcher worker and libm dependency. The default configuration, all modes and shortcuts remain unchanged. The X11 keysym name table is bundled (upstream notices in src/keysyms.NOTICE).
 
-To measure on Linux, run `grep -E "^(Rss|Pss|Private_Dirty):" /proc/$(pgrep -n -x anythingwm)/smaps_rollup` from another terminal. RSS includes the full resident shared-library pages; PSS apportions those pages among processes. The 1–1.5 MiB RSS goal is hardware/libc/build dependent. Measure after normal use as well as at startup; client applications and the X server are separate processes.
+To measure on Linux, run `grep -E "^(Rss|Pss|Private_Dirty):" /proc/$(pgrep -n -x anythingWM)/smaps_rollup` from another terminal. RSS includes the full resident shared-library pages; PSS apportions those pages among processes. The 1–1.5 MiB RSS goal is hardware/libc/build dependent. Measure after normal use as well as at startup; client applications and the X server are separate processes.
 
-To reproduce the click-to-focus regression test, run `xvfb-run -a -s '-screen 0 1200x800x24 -nolisten tcp' python3 tests/focus-click.py "$(realpath target/release/anythingwm)"`. This requires Python 3, libXtst and xdotool for testing only. It checks that clients actually receive button press/release events after focus changes in all layouts.
+To reproduce the click-to-focus regression test, run `xvfb-run -a -s '-screen 0 1200x800x24 -nolisten tcp' python3 tests/focus-click.py "$(realpath target/release/xanythingwm)"`. This requires Python 3, libXtst and xdotool for testing only. It checks that clients actually receive button press/release events after focus changes in all layouts.
 
 Run `bash tests/smoke.sh` after the release build with xvfb-run, Xvfb, xauth, xmessage, xdotool and xwininfo installed. It exercises startup adoption, exclusive WM ownership, geometry, dragging, panning, workspace switching and sending, focus, reload, close and shutdown. If dmenu is available, it also tests actual region selection, cancellation and zoom. It samples Linux memory and idle CPU where available. A deliberately invalid reload prints a gap error.
 

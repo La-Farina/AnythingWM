@@ -5,7 +5,7 @@ for cmd in Xephyr xauth mcookie xdpyinfo; do
     command -v "$cmd" >/dev/null || { echo "Install $cmd for preview mode" >&2; exit 1; }
 done
 : "${DISPLAY:?Run from an existing X11 session}"
-if [[ ! -x target/release/anythingwm ]]; then cargo build --release --offline; fi
+if [[ ! -x target/release/xanythingwm ]]; then cargo build --release --offline; fi
 tmp=$(mktemp -d)
 cleanup(){
     if [[ -n ${server:-} ]]; then kill "$server" 2>/dev/null || true; wait "$server" || true; fi
@@ -35,4 +35,4 @@ if command -v xmessage >/dev/null;then
         xmessage -geometry 460x130 -title AnythingWM "$msg" &
     done
 fi
-./target/release/anythingwm
+./target/release/xanythingwm

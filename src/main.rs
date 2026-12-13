@@ -1,3 +1,4 @@
+mod identity;
 mod config;
 mod layout;
 mod x;
@@ -1028,9 +1029,10 @@ impl Wm {
     }
 }
 fn main() -> Result<(), String> {
+    identity::set_name();
     match std::env::args().nth(1).as_deref() {
         Some("--version") => {
-            println!("AnythingWM 0.2.3");
+            println!("AnythingWM {} (X11)", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         Some("--defaults") => {
@@ -1043,7 +1045,7 @@ fn main() -> Result<(), String> {
             return Ok(());
         }
         Some(_) => {
-            println!("anythingwm [--defaults | --check | --version]");
+            println!("xanythingwm [--defaults | --check | --version]");
             return Ok(());
         }
         None => (),
