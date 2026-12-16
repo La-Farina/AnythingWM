@@ -6,6 +6,8 @@ mkdir -p "$out"
 scanner=${WAYLAND_SCANNER:-wayland-scanner}
 gen(){ "$scanner" client-header "$1" "$out/$2-client.h"; "$scanner" private-code "$1" "$out/$2-code.c"; }
 gen protocol/xdg-shell.xml xdg
+gen protocol/ext-session-lock-v1.xml lock
+gen protocol/xdg-decoration-unstable-v1.xml deco
 gen protocol/wlr-layer-shell-unstable-v1.xml layer
 gen protocol/virtual-keyboard-unstable-v1.xml vk
 gen protocol/wlr-virtual-pointer-unstable-v1.xml vp

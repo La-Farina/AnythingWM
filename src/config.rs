@@ -7,6 +7,7 @@ pub struct Config {
     pub gap: i64,
     pub border: i64,
     pub active: u64,
+    pub canvas_outline: u64,
     pub inactive: u64,
     pub ratio: i64,
     pub step: i64,
@@ -28,7 +29,7 @@ pub fn load() -> Result<Config, String> {
     };
     parse(&extra)
 }
-fn parse(extra: &str) -> Result<Config, String> {
+pub(crate) fn parse(extra: &str) -> Result<Config, String> {
     let mut map = BTreeMap::new();
     let mut bindings = BTreeMap::new();
     for line in DEFAULT
@@ -59,6 +60,7 @@ fn parse(extra: &str) -> Result<Config, String> {
                 | "gap"
                 | "border"
                 | "active"
+                | "canvas_outline"
                 | "inactive"
                 | "ratio"
                 | "step"
@@ -104,6 +106,11 @@ fn parse(extra: &str) -> Result<Config, String> {
         step: num("step", 1, 10000)?,
         zoom_step: num("zoom_step", 5, 100)?,
         active: color("active")?,
+        canvas_outline: if map.contains_key("canvas_outline") {
+            color("canvas_outline")?
+        } else {
+            color("active")?
+        },
         inactive: color("inactive")?,
         terminal: map["terminal"].into(),
         launcher: map["launcher"].into(),
@@ -126,4 +133,14 @@ mod tests {
         assert!(parse("ratio=200").is_err());
         assert!(parse("bind a=oops").is_err())
     }
+}
+
+#[test]
+fn outline_override() {
+    assert_eq!(parse("active = 445566").unwrap().canvas_outline, 0x445566);
+    assert_eq!(
+        parse("canvas_outline = #a040de").unwrap().canvas_outline,
+        0xa040de
+    );
+    assert!(parse("canvas_outline = xyz").is_err());
 }

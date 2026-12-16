@@ -1,10 +1,12 @@
 mod config;
-#[path = "../../src/layout.rs"]
-mod layout;
+#[path = "../../src/desktop.rs"]
+mod desktop;
 #[path = "../../src/identity.rs"]
 mod identity;
+#[path = "../../src/layout.rs"]
+mod layout;
 use config::Config;
-use layout::{round_i64 as round, tiles, Rect};
+use layout::{round_i64 as round, Rect};
 use std::{
     ffi::{c_char, c_void, CString},
     io::{ErrorKind, Read},
@@ -128,7 +130,8 @@ struct Policy {
     zoom: f64,
     pointer: (i64, i64),
     workspace: usize,
-    workspace_focus: [Handle; 9],
+    desk: desktop::Desktop,
+    workspace_focus: [Handle; desktop::MAX * 9],
     fullscreen: Handle,
     drag: Option<Drag>,
     selection: Option<Selection>,
@@ -176,7 +179,8 @@ impl Policy {
             zoom: 1.,
             pointer: (0, 0),
             workspace: 0,
-            workspace_focus: [null_mut(); 9],
+            desk: desktop::Desktop::new()?,
+            workspace_focus: [null_mut(); desktop::MAX * 9],
             fullscreen: null_mut(),
             drag: None,
             selection: None,
@@ -228,7 +232,7 @@ impl Policy {
                     r.y as i32,
                     r.w as i32,
                     r.h as i32,
-                    self.c.active as u32,
+                    self.c.canvas_outline as u32,
                 );
             }
         }
@@ -242,33 +246,34 @@ impl Policy {
             self.restore();
         }
         self.remember();
-        let visible = self.visible_indices();
-        let at = visible.iter().position(|&i| i == self.focus).unwrap_or(0);
         let c = &self.c;
-        let tiled = if c.mode == "dynamic" {
-            tiles(&c.layout, visible.len(), at, self.screen, c.gap, c.ratio)
-        } else {
-            vec![]
-        };
-        let mut tile = 0;
+        let tiled = self.desk.placements(
+            c,
+            self.screen,
+            self.clients
+                .iter()
+                .map(|v| (v.workspace, v.id == self.workspace_focus[v.workspace])),
+        );
         for (i, v) in self.clients.iter_mut().enumerate() {
-            let shown = c.mode != "dynamic" || v.workspace == self.workspace;
+            let shown = c.mode != "dynamic" || (self.desk.shown(v.workspace) && tiled[i].w > 0);
             let full = self.fullscreen == v.id || c.mode == "mono";
             let active = i == self.focus && shown;
             let mut r = if !shown {
                 v.float
             } else if full {
-                self.screen
+                if c.mode == "dynamic" {
+                    self.desk.area(v.workspace, self.screen)
+                } else {
+                    self.screen
+                }
             } else {
                 match c.mode.as_str() {
                     "canva" => v.canvas.canvas_to_screen(self.cam, self.zoom),
                     "float" => v.float,
-                    _ => tiled[tile],
+                    _ => tiled[i],
                 }
             };
-            if shown {
-                tile += 1;
-            }
+
             let border = if full {
                 0
             } else {
@@ -496,6 +501,11 @@ impl Policy {
         let visible = self.visible_indices();
         let n = visible.len();
         let step = round(self.c.step as f64 / self.zoom);
+        if a == "save_session" {
+            self.desk
+                .save("wayland", &self.c, self.cam, self.zoom, self.workspace);
+            return true;
+        }
         if a == "quit" {
             if !self.server.is_null() {
                 unsafe { wp_quit(self.server) }
@@ -528,6 +538,30 @@ impl Policy {
             self.cancel_selection();
             return true;
         }
+        if matches!(
+            a,
+            "monitor_next" | "monitor_prev" | "move_monitor_next" | "move_monitor_prev"
+        ) {
+            if self.c.mode != "dynamic" || self.desk.count() == 1 {
+                return true;
+            }
+            let n = self.desk.count();
+            let dst = self.desk.selected
+                [(self.workspace / 9 + if a.ends_with("next") { 1 } else { n - 1 }) % n];
+            if a.starts_with("move_") {
+                if self.focus >= self.clients.len() {
+                    return true;
+                }
+                self.workspace_focus[dst] = self.current();
+                self.clients[self.focus].workspace = dst;
+            } else {
+                self.workspace = dst;
+            }
+            self.restore();
+            self.fullscreen = null_mut();
+            self.draw(true);
+            return true;
+        }
         if let Some((send, ws)) = a
             .strip_prefix("workspace_")
             .map(|s| (false, s))
@@ -539,7 +573,7 @@ impl Policy {
             if !(1..=9).contains(&ws) {
                 return true;
             }
-            let ws = ws - 1;
+            let ws = self.workspace / 9 * 9 + ws - 1;
             if ws == self.workspace {
                 return true;
             }
@@ -551,6 +585,7 @@ impl Policy {
                 self.clients[self.focus].workspace = ws;
             } else {
                 self.workspace = ws;
+                self.desk.selected[ws / 9] = ws;
             }
             self.restore();
             self.fullscreen = null_mut();
@@ -633,6 +668,21 @@ impl Policy {
             false
         }
     }
+    fn drop_target(&self, source: Handle, x: i64, y: i64) -> Option<(usize, Rect)> {
+        self.clients.iter().enumerate().find_map(|(i, v)| {
+            if v.id == source || !self.visible(v) {
+                return None;
+            }
+            let p = v.last?;
+            if !p.visible {
+                return None;
+            }
+            let (mut r, b) = (p.rect, p.border);
+            r.w += 2 * b;
+            r.h += 2 * b;
+            (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).then_some((i, r))
+        })
+    }
     fn drag_rect(d: Drag, x: i64, y: i64) -> Rect {
         Rect {
             x: d.x.min(x),
@@ -655,6 +705,29 @@ impl Policy {
             let Some(d) = self.drag else { return false };
             if button != d.button {
                 return false;
+            }
+            if self.c.mode == "dynamic" {
+                self.clear_drag();
+                if let Some(from) = self
+                    .clients
+                    .iter()
+                    .position(|v| v.id == d.id && self.visible(v))
+                {
+                    let to = if (x - d.x).abs().max((y - d.y).abs()) >= 4 {
+                        self.drop_target(d.id, x, y).map(|p| p.0)
+                    } else {
+                        None
+                    };
+                    if let Some(i) = to {
+                        self.clients.swap(from, i);
+                        self.focus = i;
+                        self.draw(true);
+                    } else if (x - d.x).abs().max((y - d.y).abs()) < 4 {
+                        self.focus = from;
+                        self.draw(true);
+                    }
+                }
+                return true;
             }
             self.motion(x, y);
             self.clear_drag();
@@ -688,11 +761,44 @@ impl Policy {
             });
             return true;
         }
+        if self.c.mode == "dynamic" {
+            if let Some(ws) = self
+                .clients
+                .iter()
+                .find(|v| v.id == id && self.desk.shown(v.workspace))
+                .map(|v| v.workspace)
+            {
+                if ws != self.workspace {
+                    self.remember();
+                    self.workspace = ws;
+                    self.restore();
+                    self.fullscreen = null_mut();
+                }
+            }
+        }
         if let Some(i) = self
             .clients
             .iter()
             .position(|v| v.id == id && self.visible(v))
         {
+            if modified
+                && !shift
+                && button == 1
+                && self.fullscreen.is_null()
+                && self.c.mode == "dynamic"
+            {
+                self.drag = Some(Drag {
+                    button: 1,
+                    id,
+                    start: self.screen,
+                    cam: self.cam,
+                    x,
+                    y,
+                    edges: 0,
+                    region: false,
+                });
+                return true;
+            }
             if self.focus != i {
                 self.fullscreen = null_mut();
             }
@@ -758,6 +864,11 @@ impl Policy {
     fn motion(&mut self, x: i64, y: i64) -> bool {
         self.pointer = (x, y);
         let Some(d) = self.drag else { return false };
+        if self.c.mode == "dynamic" {
+            let target = self.drop_target(d.id, x, y);
+            self.outline(target.map(|(_, r)| r));
+            return true;
+        }
         let zoom = if self.c.mode == "canva" {
             self.zoom
         } else {
@@ -910,6 +1021,19 @@ unsafe extern "C" fn policy_menu(p: Handle) {
 unsafe extern "C" fn policy_started(p: Handle) {
     let p = policy(p);
     wp_background(p.server, p.c.background as u32);
+    if std::env::var("ANYTHINGWM_PORTALS").as_deref() == Ok("1") {
+        let mut cmd = Command::new("dbus-update-activation-environment");
+        if std::env::var_os("ANYTHINGWM_SYSTEMD").is_some() {
+            cmd.arg("--systemd");
+        }
+        if !cmd
+            .args(["WAYLAND_DISPLAY", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"])
+            .status()
+            .is_ok_and(|s| s.success())
+        {
+            eprintln!("AnythingWM: failed to update portal activation environment");
+        }
+    }
     p.launch(&p.c.autostart);
 }
 fn commands() {
@@ -1002,6 +1126,13 @@ fn run() -> Result<(), String> {
     }
     let mut p = Box::new(Policy::new(config::load()?)?);
     unsafe {
+        p.desk.resume(
+            "wayland",
+            &mut p.c,
+            &mut p.cam,
+            &mut p.zoom,
+            &mut p.workspace,
+        );
         let s = wp_create((&mut *p as *mut Policy).cast(), fd);
         if s.is_null() {
             return Err(
@@ -1018,6 +1149,7 @@ fn run() -> Result<(), String> {
             }
         }
         let code = wp_run(s);
+        p.desk.save("wayland", &p.c, p.cam, p.zoom, p.workspace);
         wp_destroy(s);
         p.server = null_mut();
         if code != 0 {
@@ -1065,6 +1197,60 @@ mod tests {
         p.action("dwm");
         p.action("mono");
         assert!(p.clients.iter().all(|v| v.last.unwrap().full));
+    }
+    #[test]
+    fn separate_monitors() {
+        let mut p = p();
+        p.desk.outputs = vec![
+            Rect {
+                x: 0,
+                y: 0,
+                w: 640,
+                h: 720,
+            },
+            Rect {
+                x: 640,
+                y: 0,
+                w: 640,
+                h: 720,
+            },
+        ];
+        p.map(id(1), 200, 200, false);
+        p.action("monitor_next");
+        p.map(id(2), 200, 200, false);
+        assert!(p.clients[1].last.unwrap().rect.x >= 640);
+        p.action("workspace_2");
+        assert!(!p.clients[1].last.unwrap().visible);
+        assert!(p.clients[0].last.unwrap().visible);
+        p.action("monitor_prev");
+        assert_eq!(p.current(), id(1));
+        p.action("move_monitor_next");
+        p.action("monitor_next");
+        assert_eq!(p.current(), id(1));
+        p.action("workspace_1");
+        assert_eq!(p.current(), id(2));
+    }
+    #[test]
+    fn drag_swap() {
+        for mode in ["dwm", "hypr", "niri"] {
+            let mut p = p();
+            p.action(mode);
+            p.map(id(1), 200, 200, false);
+            p.map(id(2), 200, 200, false);
+            let target = p.clients[0].last.unwrap().rect;
+            let src = p.clients[1].last.unwrap().rect;
+            let (x, y) = (target.x + target.w / 2, target.y + target.h / 2);
+            for cancel in [true, false] {
+                assert!(p.button(id(2), 1, true, 64, src.x + 10, src.y + 10));
+                p.motion(x, y);
+                if cancel {
+                    p.action("cancel");
+                }
+                p.button(id(1), 1, false, 0, x, y);
+                assert_eq!(p.clients[0].id, if cancel { id(1) } else { id(2) });
+                assert_eq!(p.current(), id(2));
+            }
+        }
     }
     #[test]
     fn canvas_manipulation() {

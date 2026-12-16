@@ -13,6 +13,15 @@
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 #include "xdg-client.h"
+#include "lock-client.h"
+#include "deco-client.h"
+static struct ext_session_lock_manager_v1 *locks;
+static struct zxdg_decoration_manager_v1 *decor;
+static struct wl_output *out;
+static bool locked, capture, scale, tablet;
+static void granted(void *a,struct ext_session_lock_v1 *obj){locked=true;}
+static void denied(void *a,struct ext_session_lock_v1 *obj){abort();}
+static const struct ext_session_lock_v1_listener lk={.locked=granted,.finished=denied};
 #include "layer-client.h"
 #include "vk-client.h"
 #include "vp-client.h"
@@ -34,6 +43,7 @@ static int click_down,click_up,keys_received;
 static uint32_t super,alt,shift,tick=1;
 struct window{
     struct wl_surface *surface;
+    struct zxdg_toplevel_decoration_v1 *dec;
     struct xdg_surface *xdg;
     struct xdg_toplevel *top;
     int w,h,pending_w,pending_h,configures,closed;
@@ -50,6 +60,10 @@ static void paint(struct wl_surface *surface,int w,int h){
     wl_shm_pool_destroy(pool);munmap(mem,bytes);close(fd);wl_buffer_add_listener(b,&buffer_listener,NULL);
     wl_surface_attach(surface,b,0,0);wl_surface_damage(surface,0,0,w,h);wl_surface_commit(surface);
 }
+static void shield_configure(void *data,struct ext_session_lock_surface_v1 *obj,uint32_t serial,uint32_t w,uint32_t h){
+    ext_session_lock_surface_v1_ack_configure(obj,serial);paint(data,w,h);
+}
+static const struct ext_session_lock_surface_v1_listener shield={.configure=shield_configure};
 static void surface_configure(void *data,struct xdg_surface *surf,uint32_t serial){
     struct window *w=data;xdg_surface_ack_configure(surf,serial);
     if(w->pending_w>0)w->w=w->pending_w;if(w->pending_h>0)w->h=w->pending_h;
@@ -88,6 +102,10 @@ static void seat_name(void *data,struct wl_seat *s,const char *name){}
 static const struct wl_seat_listener seat_listener={.capabilities=capabilities,.name=seat_name};
 static void global(void *data,struct wl_registry *r,uint32_t id,const char *name,uint32_t version){
 #define BIND(type,var,v) if(!strcmp(name,#type)){var=wl_registry_bind(r,id,&type##_interface,version<(v)?version:(v));return;}
+    BIND(wl_output,out,1);BIND(ext_session_lock_manager_v1,locks,1);BIND(zxdg_decoration_manager_v1,decor,1);
+    if(!strcmp(name,"zwlr_screencopy_manager_v1"))capture=true;
+    if(!strcmp(name,"wp_fractional_scale_manager_v1"))scale=true;
+    if(!strcmp(name,"zwp_tablet_manager_v2"))tablet=true;
     BIND(wl_compositor,comp,4);BIND(wl_shm,shm,1);BIND(wl_seat,seat,5);BIND(xdg_wm_base,xdg,1);
     BIND(zwlr_layer_shell_v1,layers,4);BIND(zwp_virtual_keyboard_manager_v1,vkm,1);BIND(zwlr_virtual_pointer_manager_v1,vpm,2);
 #undef BIND
@@ -101,9 +119,12 @@ static void make_window(struct window *w){
     memset(w,0,sizeof(*w));w->w=300;w->h=200;w->surface=wl_compositor_create_surface(comp);
     w->xdg=xdg_wm_base_get_xdg_surface(xdg,w->surface);w->top=xdg_surface_get_toplevel(w->xdg);
     xdg_surface_add_listener(w->xdg,&sl,w);xdg_toplevel_add_listener(w->top,&tl,w);
+    w->dec=zxdg_decoration_manager_v1_get_toplevel_decoration(decor,w->top);
+    zxdg_toplevel_decoration_v1_set_mode(w->dec,ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    xdg_toplevel_set_maximized(w->top);
     wl_surface_commit(w->surface);sync_all();assert(w->configures>=1);
 }
-static void destroy_window(struct window *w){xdg_toplevel_destroy(w->top);xdg_surface_destroy(w->xdg);wl_surface_destroy(w->surface);sync_all();}
+static void destroy_window(struct window *w){zxdg_toplevel_decoration_v1_destroy(w->dec);xdg_toplevel_destroy(w->top);xdg_surface_destroy(w->xdg);wl_surface_destroy(w->surface);sync_all();}
 static void set_mods(uint32_t m){zwp_virtual_keyboard_v1_modifiers(vk,m,0,0,0);}
 static void shortcut(uint32_t mods,uint32_t code){
     set_mods(mods);zwp_virtual_keyboard_v1_key(vk,tick++,code,WL_KEYBOARD_KEY_STATE_PRESSED);
@@ -140,6 +161,10 @@ int main(int argc,char **argv){
     struct window a,b,c;
     make_window(&a);expect(&a,1260,700);
     make_window(&b);expect(&a,699,700);expect(&b,549,700);assert(focused==b.surface);
+    set_mods(super);move(900,200);button(BTN_LEFT,true);move(100,200);button(BTN_LEFT,false);set_mods(0);sync_all();
+    expect(&b,699,700);expect(&a,549,700);assert(focused==b.surface);
+    set_mods(super);move(100,200);button(BTN_LEFT,true);move(900,200);button(BTN_LEFT,false);set_mods(0);sync_all();
+    expect(&a,699,700);expect(&b,549,700);
     move(100,100);button(BTN_LEFT,true);button(BTN_LEFT,false);assert(focused==a.surface);assert(click_down==1&&click_up==1);
     shortcut(super,KEY_TAB);assert(focused==b.surface);
     shortcut(alt|shift,KEY_2);expect(&a,1260,700);assert(focused==a.surface);
@@ -171,6 +196,17 @@ int main(int argc,char **argv){
     zwlr_layer_surface_v1_set_keyboard_interactivity(layer,ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
     wl_surface_commit(ls);sync_all();assert(focused==ls);int before=keys_received;shortcut(0,KEY_ESC);assert(keys_received==before+1);
     zwlr_layer_surface_v1_destroy(layer);wl_surface_destroy(ls);sync_all();assert(focused==b.surface||focused==a.surface);
+    assert(locks&&out&&capture&&scale&&tablet);
+    struct ext_session_lock_v1 *lock=ext_session_lock_manager_v1_lock(locks);
+    ext_session_lock_v1_add_listener(lock,&lk,NULL);
+    struct wl_surface *guard=wl_compositor_create_surface(comp);
+    struct ext_session_lock_surface_v1 *lock_view=ext_session_lock_v1_get_lock_surface(lock,guard,out);
+    ext_session_lock_surface_v1_add_listener(lock_view,&shield,guard);
+    sync_all();assert(locked && focused==guard);
+    shortcut(super,KEY_Q);assert(!b.closed&&!a.closed&&focused==guard);
+    ext_session_lock_v1_unlock_and_destroy(lock);sync_all();
+    assert(focused==b.surface||focused==a.surface);
+    ext_session_lock_surface_v1_destroy(lock_view);wl_surface_destroy(guard);
     destroy_window(&b);destroy_window(&a);zwlr_virtual_pointer_v1_destroy(vp);zwp_virtual_keyboard_v1_destroy(vk);sync_all();
     wl_display_disconnect(d);puts("AnythingWM real-client/configure/input/layer/region smoke passed");return 0;
 }

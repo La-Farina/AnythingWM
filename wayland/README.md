@@ -45,7 +45,7 @@ unset DISPLAY WAYLAND_DISPLAY
 dbus-run-session -- wanythingwm
 ```
 
-If you do not have D-Bus available, run `wanythingwm` directly. Do not run the compositor as root or put it in `startx`. AnythingWM creates its own Wayland display socket and makes launched applications use that session. Super+Shift+Escape exits; exit before switching TTYs, since this release does not implement native VT switching.
+If you do not have D-Bus available, run `wanythingwm` directly. Do not run the compositor as root or put it in `startx`. AnythingWM creates its own Wayland display socket and makes launched applications use that session. Super+Shift+Escape exits; Ctrl+Alt+F1–F12 now requests VT changes through a native wlroots session, not a nested one. On keyboards with media keys hold Fn too.
 
 ## Features and controls
 
@@ -119,7 +119,7 @@ The autostart command runs only when the compositor starts. Use a native wallpap
 
 - Rust 1.74+, edition 2021; no Cargo registry dependencies.
 - wlroots 0.18, native Wayland, XDG shell and layer shell, XDG activation, XDG output, viewporter, seat keyboard/pointer input, primary selection and data-device clipboard, server-side border negotiation, cursor-shape protocol and standard application cursors.
-- Output backends selected by wlroots: DRM/libinput, nested Wayland, optional nested X11, or headless Pixman. Outputs share a single logical rectangle, as in the original AnythingWM. There is no independent per-monitor workspace policy.
+- Output backends selected by wlroots: DRM/libinput, nested Wayland, optional nested X11, or headless Pixman. Outputs share a single logical rectangle, as in the original AnythingWM. Use ANYTHINGWM_MONITORS for independent Dynamic workspaces; see the main README.
 - Software or GPU rendering is handled by wlroots. The compositor must own real output buffers, so an X11-WM-sized RAM footprint is not a realistic promise. No compositor animations or permanent Rust polling loop.
 
 `../src/layout.rs` ports the original pure geometry algorithms. `src/main.rs` is the window-management policy, and `native/backend.c` is the wlroots glue isolated behind opaque handles. The build uses the C compiler and pkg-config, and generates private protocol headers from the bundled XML using wayland-scanner. Unlike AnythingWM X11, the shared library stack is required at runtime.
@@ -138,10 +138,28 @@ python3 tests/native-tools.py
 
 The integration test uses an inherited private socketpair instead of a public listening socket so it works in restricted CI environments. It creates real XDG clients and layer surfaces, sends virtual keyboard/mouse events (only enabled on this explicit test-only connection), checks actual client configure sizes and focus, exercises workspace transfer, tiling layouts, Mono, float resize, Canva zoom, rectangle launch and closing, and checks clean exit. Virtual-input globals are NOT offered by the normal compositor.
 
-The original 0.1.0 prototype passed all 13 Rust unit tests, the real-client integration test, and the optional native wmenu and swaybg tests on the headless backend. The integration process measured 10,548 KiB RSS, 9,750 KiB PSS and zero CPU ticks during a two-second idle sample at 1280×720 (not a native DRM benchmark).
+Run `python3 tests/capture.py` from wayland/ for the optional grim test.
+The protocol tests exercise actual client configure/ack, tiling exchange, early decoration and maximize requests, layer keyboard focus, locking, unlock, application focus restoration and shutdown on headless Pixman.
 
-### Current limitations
+## Optional integrations
 
-This is the first native Wayland port. Headless CI uses private socketpairs. On Gentoo ARM64, Foot, Kitty and QuickNotes were reported working; LibreWolf did not open. Early XDG configure warnings have been observed. Neither issue is resolved in this release. Tested on Linux x86_64 using wlroots 0.18.2 and headless Pixman; the source targets Linux on ARM64 and x86_64. It does not implement XWayland, desktop portals, session recovery, screen lock, full drag-and-drop support, per-monitor workspace layouts, touch/tablet input, screen casting or fractional output scale configuration. Native Wayland apps are the target. Wayland clients have final control over buffer sizes; layout requests cannot force a noncooperating client to resize. Use the X11 backend for X11-only applications for now.
+Set environment variables **before** starting wanythingwm. Example:
 
-License: GPL-3.0-or-later; wlroots tinywl reference notice in `native/tinywl-LICENSE`. Upstream protocol XML files retain their own embedded permissive license notices.
+```sh
+ANYTHINGWM_SCALE=1.25 ANYTHINGWM_XWAYLAND=1 LIBSEAT_BACKEND=seatd dbus-run-session -- wanythingwm
+```
+
+- **Scale:** ANYTHINGWM_SCALE=0.5 through 4 (one scale for all outputs). Fractional-scale v1 and viewporter support. Use logical sizes in monitor rectangles.
+- **XWayland:** ANYTHINGWM_XWAYLAND=1 enables lazy rootless XWayland. Requires wlroots 0.18 built with XWayland support, xcb-ewmh and xcb-icccm headers at compile time, and the Xwayland executable at runtime. The X11 nested backend flag alone is insufficient. Standard X windows are managed; override-redirect popups are not tiled. Not verified with a running XWayland server here. For LibreWolf, fully quit the app and try `GDK_BACKEND=x11 MOZ_ENABLE_WAYLAND=0 librewolf` from a terminal inside this session. Native Wayland LibreWolf startup remains unverified. Log stderr for diagnostics.
+- **Capture:** ANYTHINGWM_CAPTURE=1 exposes wlr-screencopy to **every client** of the session, not just the portal. Use only with trusted applications. Off by default. Try `grim screenshot.png` or `wf-recorder -f capture.mkv` with the respective utilities installed. Keep private information off the desktop.
+- **Portals:** Install xdg-desktop-portal, its wlr and gtk backends, PipeWire and a session manager. Copy the supplied settings if you do not already have a custom configuration:
+  `mkdir -p ~/.config/xdg-desktop-portal && cp -n wayland/anythingwm-portals.conf ~/.config/xdg-desktop-portal/` (from project root). Export ANYTHINGWM_PORTALS=1 and ANYTHINGWM_CAPTURE=1, then start a fresh D-Bus session. This imports WAYLAND_DISPLAY, XDG_CURRENT_DESKTOP and XDG_SESSION_TYPE with dbus-update-activation-environment. Set ANYTHINGWM_SYSTEMD=1 only if using a systemd user manager. Portal selection and streaming depend on those external services, not bundled.
+- **Experimental lock:** ANYTHINGWM_LOCK=1 advertises ext-session-lock-v1. Use a compatible external locker such as swaylock. Optional config: `bind Ctrl+l = exec swaylock`. A lock request during a drag may be refused. A locker disconnect without unlock deliberately leaves a black shield; recovery can require ending the session from a different TTY and losing unsaved work. Test only in a disposable session. This is not security-audited; do not rely on it for unattended systems. Leave disabled for untrusted clients.
+- **Input:** Touch contacts, tablet-v2 stylus proximity/motion/tip, pressure and tilt, basic mouse fallback, and validated pointer/touch data-device drags with drag icons. Not full tablet pad/button support or a gesture recognizer. Application compatibility varies, especially across XWayland. Hardware and application-to-application drags need further tests.
+- **Recovery:** see the main README for optional WM state snapshots. Applications must save their own data. A Wayland autostart command can launch programs.
+
+## Verification limits
+
+Tested with Linux x86_64, wlroots 0.18 and headless Pixman. Native DRM, seat switching, tablet and touch hardware, real monitor arrangements, desktop portal streaming and LibreWolf on Asahi require hardware testing. This is development software. Native clients can decline resize requests. Early decoration and maximize configuration is now deferred until XDG initialization.
+
+License: GPL-3.0-or-later; see the root LICENSE and native/tinywl-LICENSE. Bundled protocol XMLs retain upstream notices.

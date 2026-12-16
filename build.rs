@@ -18,10 +18,15 @@ fn run(c: &mut Command) {
     assert!(s.success(), "build command failed: {c:?}");
 }
 fn main() {
-    if env::var_os("CARGO_FEATURE_WAYLAND").is_none() { return; }
+    if env::var_os("CARGO_FEATURE_WAYLAND").is_none() {
+        return;
+    }
     for p in [
         "wayland/native/backend.c",
         "wayland/native/bridge.h",
+        "wayland/native/input.inc",
+        "wayland/native/lock.inc",
+        "wayland/protocol/tablet-v2.xml",
         "wayland/protocol/wlr-layer-shell-unstable-v1.xml",
         "wayland/protocol/xdg-shell.xml",
         "wayland/protocol/cursor-shape-v1.xml",
@@ -42,6 +47,10 @@ fn main() {
     let pkg = env::var("PKG_CONFIG").unwrap_or("pkg-config".into());
     let scanner = env::var("WAYLAND_SCANNER").unwrap_or("wayland-scanner".into());
     for (xml, header) in [
+        (
+            PathBuf::from("wayland/protocol/tablet-v2.xml"),
+            "tablet-v2-protocol.h",
+        ),
         (
             PathBuf::from("wayland/protocol/xdg-shell.xml"),
             "xdg-shell-protocol.h",

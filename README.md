@@ -1,4 +1,4 @@
-# AnythingWM 0.3.0 — wanythingWM
+# AnythingWM 0.4.1 — X11 and Wayland
 
 **wanythingWM** brings native Wayland support to AnythingWM alongside **xanythingWM** for X11.
 Both share Canva, Float, Dynamic and Mono, including canvas zoom, drag-to-launch regions,
@@ -17,6 +17,20 @@ See [Wayland setup, controls and tests](wayland/README.md). On Gentoo enable the
 The default Cargo feature is X11. Build both with `cargo build --release --all-features`.
 The two binaries have independent native library requirements.
 
+## 0.4.1 — Wayland memory
+
+- Default desktop pointer: one built-in 16×24 image. Application cursor surfaces still work. Other named shapes load the theme on demand and keep it for reuse. Set XCURSOR_THEME=Adwaita (or your preferred installed theme) before launch for themed arrows from startup; this uses more memory.
+- Physical keyboards share the compiled keymap but retain independent modifier state. Virtual keyboards supply their own maps. On glibc a one-shot timer returns free heap pages after startup, keyboard setup and window closures.
+- Run `bash wayland/memory.sh` from the source directory with wanythingwm running. RSS counts all resident mappings, PSS apportions shared pages, and Pss_Anon is just the anonymous subset. These numbers exclude separate client processes and may exclude graphics allocations. For comparisons use the same output, renderer, apps and cursor theme. Wait a second after closing windows. The headless benchmark is not an Asahi DRM measurement.
+
+## New in 0.4.0
+
+- In Dynamic mode (Super+3), hold Super, press the left button anywhere on a tiled window, drag to another tile and release. The destination is outlined. The windows trade slots, not application contents. The grabbed window stays focused. A gap or Super+Escape cancels the drop. Swaps stay inside the current workspace. Niri can scroll on refocus. Float and Canva gestures are unchanged.
+- Put `canvas_outline = FF8844` in your X11 config or Wayland config, then Super+Shift+R. The color also marks swap destinations. Without it the active border color is used. RGB hex is accepted with or without a leading #.
+- For separate Dynamic workspace banks, set `ANYTHINGWM_MONITORS='0,0,1920,1080;1920,0,1920,1080'` before startup. Use nonoverlapping x,y,width,height rectangles in logical pixels for your actual screens. Up to eight fixed rectangles, no automatic hotplug remapping. Omit for one shared desktop. Each has nine workspaces. Click a window or use Super+PageUp/PageDown to select a monitor. Add Shift to send the focused window to the other monitor. Alt+1–9 selects a workspace on the active monitor. Layout style and ratio are global.
+- Set `ANYTHINGWM_RESTORE=1` before launch to save mode, layout, ratio, zoom, camera and active workspaces on clean exit or Super+Ctrl+S. Files: `$XDG_STATE_HOME/anythingwm/{x11,wayland}`, defaulting to ~/.local/state. No window contents, credentials or application commands are saved. This is not application or crash recovery.
+- Read [Wayland integrations](wayland/README.md#optional-integrations) before enabling capture, XWayland or experimental locking.
+
 ## Wayland quick start
 
 Build with wlroots 0.18, wayland-scanner, xkbcommon and a C compiler. Run as your
@@ -29,8 +43,7 @@ LIBSEAT_BACKEND=seatd dbus-run-session -- wanythingwm
 
 Omit the seatd override if you use logind. Super+Enter opens Kitty, Super+P opens
 wmenu-run, and Super+Shift+Escape exits. For Foot, set `terminal = foot` in
-`~/.config/anythingwm/wayland.conf`. Back up your work before testing: VT switching
-inside the compositor is not implemented. XWayland is not included.
+`~/.config/anythingwm/wayland.conf`. Ctrl+Alt+F1–F12 requests a VT switch in native DRM sessions. XWayland is optional.
 
 On Gentoo ARM64, Foot, Kitty and QuickNotes were reported working. LibreWolf
 did not open on that setup; the cause remains unconfirmed. See the
@@ -153,7 +166,7 @@ To reproduce the click-to-focus regression test, run `xvfb-run -a -s '-screen 0 
 
 Run `bash tests/smoke.sh` after the release build with xvfb-run, Xvfb, xauth, xmessage, xdotool and xwininfo installed. It exercises startup adoption, exclusive WM ownership, geometry, dragging, panning, workspace switching and sending, focus, reload, close and shutdown. If dmenu is available, it also tests actual region selection, cancellation and zoom. It samples Linux memory and idle CPU where available. A deliberately invalid reload prints a gap error.
 
-This version treats the X root as a single display. No per-monitor layouts, dock reservations, decorations, session persistence or complete EWMH/ICCCM support. Dialogs tile like other windows. Very deep recursive splits can shrink to single pixels. Canva uses 64-bit world coordinates and parks distant windows offscreen within X11 limits. Canva windows remain mapped, so client applications may keep rendering. The default bindings assume Mod4 for Super and Mod2 for Num Lock.
+X11 uses one logical screen unless monitor rectangles are provided. No dock reservations, title bars or complete EWMH/ICCCM support. Dialogs tile like other windows. Very deep recursive splits can shrink to single pixels. Canva uses 64-bit world coordinates and parks distant windows offscreen within X11 limits. Canva windows remain mapped, so client applications may keep rendering. The default bindings assume Mod4 for Super and Mod2 for Num Lock.
 
 ## License
 

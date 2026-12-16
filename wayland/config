@@ -67,3 +67,12 @@ bind !Alt+Shift+6 = send_6
 bind !Alt+Shift+7 = send_7
 bind !Alt+Shift+8 = send_8
 bind !Alt+Shift+9 = send_9
+
+# Canva selection and tile swap preview; defaults to active.
+# canvas_outline = FF8844
+
+bind Page_Down = monitor_next
+bind Page_Up = monitor_prev
+bind Shift+Page_Down = move_monitor_next
+bind Shift+Page_Up = move_monitor_prev
+bind Ctrl+s = save_session

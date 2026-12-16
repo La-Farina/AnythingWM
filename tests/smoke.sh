@@ -31,6 +31,14 @@ check(){
     if ! grep -Fq -- "$2" <<< "$tree"; then echo "Expected $2, got $tree"; exit 1;fi
 }
 check a '654x780+8+8'
+xdotool mousemove 840 100 keydown Super_L mousedown 1 mousemove 120 200 sleep .08 mouseup 1 keyup Super_L
+sleep .1
+check b '654x780+8+8'
+xdotool mousemove 120 200 keydown Super_L mousedown 1 mousemove 840 100 sleep .08 mouseup 1 keyup Super_L
+sleep .1
+check a '654x780+8+8'
+xdotool mousemove 900 690 click 1
+sleep .1
 key y;check c '251x384+674+404'
 key n;check d '659x780+529+8'
 key 4;check d '1200x800+0+0'

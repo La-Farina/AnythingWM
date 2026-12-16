@@ -9,6 +9,7 @@ pub struct Config {
     pub background: u64,
     pub autostart: String,
     pub active: u64,
+    pub canvas_outline: u64,
     pub inactive: u64,
     pub ratio: i64,
     pub step: i64,
@@ -61,6 +62,7 @@ pub(crate) fn parse(extra: &str) -> Result<Config, String> {
                 | "gap"
                 | "border"
                 | "active"
+                | "canvas_outline"
                 | "inactive"
                 | "ratio"
                 | "step"
@@ -110,6 +112,11 @@ pub(crate) fn parse(extra: &str) -> Result<Config, String> {
         background: color("background")?,
         autostart: map["autostart"].into(),
         active: color("active")?,
+        canvas_outline: if map.contains_key("canvas_outline") {
+            color("canvas_outline")?
+        } else {
+            color("active")?
+        },
         inactive: color("inactive")?,
         terminal: map["terminal"].into(),
         launcher: map["launcher"].into(),
@@ -132,4 +139,14 @@ mod tests {
         assert!(parse("ratio=200").is_err());
         assert!(parse("bind a=oops").is_err())
     }
+}
+
+#[test]
+fn outline_override() {
+    assert_eq!(parse("active = 445566").unwrap().canvas_outline, 0x445566);
+    assert_eq!(
+        parse("canvas_outline = #a040de").unwrap().canvas_outline,
+        0xa040de
+    );
+    assert!(parse("canvas_outline = xyz").is_err());
 }

@@ -1,9 +1,10 @@
-mod identity;
 mod config;
+mod desktop;
+mod identity;
 mod layout;
 mod x;
 use config::Config;
-use layout::{round_i64, tiles, Rect};
+use layout::{round_i64, Rect};
 use std::{
     ffi::CString,
     io::{ErrorKind, Read},
@@ -106,7 +107,8 @@ struct Wm {
     drag: Option<Drag>,
     fullscreen: Option<W>,
     workspace: usize,
-    workspace_focus: [W; 9],
+    desk: desktop::Desktop,
+    workspace_focus: [W; desktop::MAX * 9],
     outline: [W; 4],
     selection: Option<Selection>,
     pending: Option<(Rect, Instant, usize)>,
@@ -290,7 +292,7 @@ impl Wm {
                     h as u32,
                     0,
                     0,
-                    self.c.active as W,
+                    self.c.canvas_outline as W,
                 );
                 let mut a: SetAttr = zeroed();
                 a.override_redirect = 1;
@@ -308,6 +310,17 @@ impl Wm {
             }
             XMapRaised(self.d, self.outline[i]);
         }
+    }
+    fn drop_target(&self, source: W, x: i64, y: i64) -> Option<(usize, Rect)> {
+        self.clients.iter().enumerate().find_map(|(i, v)| {
+            if v.id == source || !self.visible(v) {
+                return None;
+            }
+            let (mut r, b, _, _) = v.last?;
+            r.w += 2 * b;
+            r.h += 2 * b;
+            (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h).then_some((i, r))
+        })
     }
     fn drag_rect(d: Drag, x: i64, y: i64) -> Rect {
         Rect {
@@ -490,24 +503,16 @@ impl Wm {
             self.restore_focus();
         }
         self.remember_focus();
-        let visible = self.visible_indices();
-        let focus_index = visible.iter().position(|i| *i == self.focus).unwrap_or(0);
         let c = &self.c;
-        let tiled = if c.mode == "dynamic" {
-            tiles(
-                &c.layout,
-                visible.len(),
-                focus_index,
-                self.screen,
-                c.gap,
-                c.ratio,
-            )
-        } else {
-            vec![]
-        };
-        let mut tile = 0;
+        let tiled = self.desk.placements(
+            c,
+            self.screen,
+            self.clients
+                .iter()
+                .map(|v| (v.workspace, v.id == self.workspace_focus[v.workspace])),
+        );
         for (i, v) in self.clients.iter_mut().enumerate() {
-            if c.mode == "dynamic" && v.workspace != self.workspace {
+            if c.mode == "dynamic" && (!self.desk.shown(v.workspace) || tiled[i].w == 0) {
                 if v.mapped {
                     XUnmapWindow(self.d, v.id);
                     v.mapped = false;
@@ -519,15 +524,19 @@ impl Wm {
             let active = i == self.focus;
             let full = self.fullscreen == Some(v.id) || c.mode == "mono";
             let mut r = if full {
-                self.screen
+                if c.mode == "dynamic" {
+                    self.desk.area(v.workspace, self.screen)
+                } else {
+                    self.screen
+                }
             } else {
                 match c.mode.as_str() {
                     "canva" => v.canvas.canvas_to_screen(self.cam, self.zoom),
                     "float" => v.float,
-                    _ => tiled[tile],
+                    _ => tiled[i],
                 }
             };
-            tile += 1;
+
             let border = if full {
                 0
             } else {
@@ -602,6 +611,11 @@ impl Wm {
         let visible = self.visible_indices();
         let n = visible.len();
         let step = round_i64(self.c.step as f64 / self.zoom);
+        if a == "save_session" {
+            self.desk
+                .save("x11", &self.c, self.cam, self.zoom, self.workspace);
+            return true;
+        }
         if a == "quit" {
             return false;
         }
@@ -628,6 +642,30 @@ impl Wm {
             self.cancel_selection();
             return true;
         }
+        if matches!(
+            a,
+            "monitor_next" | "monitor_prev" | "move_monitor_next" | "move_monitor_prev"
+        ) {
+            if self.c.mode != "dynamic" || self.desk.count() == 1 {
+                return true;
+            }
+            let n = self.desk.count();
+            let dst = self.desk.selected
+                [(self.workspace / 9 + if a.ends_with("next") { 1 } else { n - 1 }) % n];
+            if a.starts_with("move_") {
+                if self.focus >= self.clients.len() {
+                    return true;
+                }
+                self.workspace_focus[dst] = self.current();
+                self.clients[self.focus].workspace = dst;
+            } else {
+                self.workspace = dst;
+            }
+            self.restore_focus();
+            self.fullscreen = None;
+            self.draw(true);
+            return true;
+        }
         if let Some((send, ws)) = a
             .strip_prefix("workspace_")
             .map(|s| (false, s))
@@ -642,7 +680,7 @@ impl Wm {
             if !(1..=9).contains(&ws) {
                 return true;
             }
-            let ws = ws - 1;
+            let ws = self.workspace / 9 * 9 + ws - 1;
             if ws == self.workspace {
                 return true;
             }
@@ -654,6 +692,7 @@ impl Wm {
                 self.clients[self.focus].workspace = ws;
             } else {
                 self.workspace = ws;
+                self.desk.selected[ws / 9] = ws;
             }
             self.restore_focus();
             self.fullscreen = None;
@@ -762,11 +801,43 @@ impl Wm {
             });
             return;
         }
+        if self.c.mode == "dynamic" {
+            if let Some(ws) = self
+                .clients
+                .iter()
+                .find(|v| v.id == id && self.desk.shown(v.workspace))
+                .map(|v| v.workspace)
+            {
+                if ws != self.workspace {
+                    self.remember_focus();
+                    self.workspace = ws;
+                    self.restore_focus();
+                    self.fullscreen = None;
+                }
+            }
+        }
         if let Some(i) = self
             .clients
             .iter()
             .position(|v| v.id == id && self.visible(v))
         {
+            if modified
+                && !shift
+                && e.key == 1
+                && self.fullscreen.is_none()
+                && self.c.mode == "dynamic"
+            {
+                self.drag = Some(Drag {
+                    button: 1,
+                    id,
+                    start: self.screen,
+                    cam: self.cam,
+                    x: e.rx.into(),
+                    y: e.ry.into(),
+                    shift,
+                });
+                return;
+            }
             if i != self.focus {
                 self.fullscreen = None
             }
@@ -802,6 +873,15 @@ impl Wm {
     }
     unsafe fn motion(&mut self, e: &Input) {
         let Some(d) = self.drag else { return };
+        if self.c.mode == "dynamic" {
+            let target = self.drop_target(d.id, e.rx.into(), e.ry.into());
+            if let Some((_, r)) = target {
+                self.outline_show(r)
+            } else {
+                self.outline_clear()
+            }
+            return;
+        }
         let zoom = if self.c.mode == "canva" {
             self.zoom
         } else {
@@ -839,6 +919,31 @@ impl Wm {
             return;
         };
         if e.key != d.button {
+            return;
+        }
+        if self.c.mode == "dynamic" {
+            let (x, y) = (i64::from(e.rx), i64::from(e.ry));
+            self.drag = None;
+            self.outline_clear();
+            if let Some(from) = self
+                .clients
+                .iter()
+                .position(|v| v.id == d.id && self.visible(v))
+            {
+                let to = if (x - d.x).abs().max((y - d.y).abs()) >= 4 {
+                    self.drop_target(d.id, x, y).map(|p| p.0)
+                } else {
+                    None
+                };
+                if let Some(i) = to {
+                    self.clients.swap(from, i);
+                    self.focus = i;
+                    self.draw(true);
+                } else if (x - d.x).abs().max((y - d.y).abs()) < 4 {
+                    self.focus = from;
+                    self.draw(true);
+                }
+            }
             return;
         }
         self.motion(e);
@@ -1089,14 +1194,24 @@ fn main() -> Result<(), String> {
             drag: None,
             fullscreen: None,
             workspace: 0,
-            workspace_focus: [0; 9],
+            desk: desktop::Desktop::new()?,
+            workspace_focus: [0; desktop::MAX * 9],
             outline: [0; 4],
             selection: None,
             pending: None,
             window_type_atom: atom(d, "_NET_WM_WINDOW_TYPE"),
             normal_type_atom: atom(d, "_NET_WM_WINDOW_TYPE_NORMAL"),
         };
+        wm.desk.resume(
+            "x11",
+            &mut wm.c,
+            &mut wm.cam,
+            &mut wm.zoom,
+            &mut wm.workspace,
+        );
+        workspace_grabs(d, root, &wm.keys, wm.c.mode == "dynamic");
         wm.run();
+        wm.desk.save("x11", &wm.c, wm.cam, wm.zoom, wm.workspace);
         if pointer_cursor != 0 {
             XFreeCursor(d, pointer_cursor);
         }
